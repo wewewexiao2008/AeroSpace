@@ -10,10 +10,10 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutabl
     let pid = axTaskLocalAppThreadToken.orDie().pid
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
-        guard let nativeWindowId,
-              let window = Window.get(byNativeId: nativeWindowId, pid: pid),
-              try await isManipulatedWithMouse(window)
-        else {
+        let window = nativeWindowId.flatMap { Window.get(byNativeId: $0, pid: pid) }
+        // The window might have been resized while hidden in the corner (e.g. by the app itself)
+        (window as? MacWindow)?.forgetSizeWhenHiddenInCorner()
+        guard let window, try await isManipulatedWithMouse(window) else {
             scheduleCancellableCompleteRefreshSession(.ax(notif))
             return
         }
