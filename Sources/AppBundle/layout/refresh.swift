@@ -36,9 +36,12 @@ func runHeavyCompleteRefreshSession(
         try await $refreshSessionEvent.withValue(event) {
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
+            // updateFocusCache reveals a focused window's workspace, so inspect visibility first.
+            let shouldOptimisticallyPreLayout =
+                optimisticallyPreLayoutWorkspaces && (nativeFocused?.nodeWorkspace.map { !$0.isVisible } ?? true)
             updateFocusCache(nativeFocused)
 
-            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces { try await layoutWorkspaces() }
+            if shouldLayoutWorkspaces && shouldOptimisticallyPreLayout { try await layoutWorkspaces() }
 
             await refreshModel_nonCancellable()
             try await refresh()
@@ -148,7 +151,7 @@ func refreshObs(_: AXObserver, _: AXUIElement, notif: CFString, _: UnsafeMutable
     }
 }
 
-enum OptimalHideCorner {
+enum OptimalHideCorner: Sendable {
     case bottomLeftCorner, bottomRightCorner
 }
 
@@ -188,7 +191,7 @@ private func layoutWorkspaces() async throws {
     }
 
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
-    for monitor in monitors {
+    _ = try await monitors.mapConcurrentlyOnMain(.cancellable) { monitor in
         let workspace = monitor.visibleWorkspace
         workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
         try await workspace.layoutWorkspace()
@@ -200,8 +203,11 @@ private func layoutWorkspaces() async throws {
         guard let monitorInfo = workspace.nodeMonitorInfo else { continue }
 
         let corner = monitorToOptimalHideCorner[monitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
-        for window in workspace.allLeafWindowsRecursive {
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
+        // Each window is backed by an independent application AX run loop. Avoid making a slow
+        // application block parking windows belonging to other applications.
+        let windows = workspace.allLeafWindowsRecursive.map { $0 as! MacWindow } // todo as!
+        _ = try await windows.mapConcurrentlyOnMain(.cancellable) { window in
+            try await window.hideInCorner(corner)
         }
     }
 }

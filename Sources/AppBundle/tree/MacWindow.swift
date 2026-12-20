@@ -160,7 +160,12 @@ final class MacWindow: Window {
         let p: Point
         switch corner {
             case .bottomLeftCorner:
-                guard let s = windowSize ?? (try await getAxSize(.cancellable)) else { fallthrough }
+                let size = if let windowSize {
+                    windowSize
+                } else {
+                    try await getAxSize(.cancellable)
+                }
+                guard let s = size else { fallthrough }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: -1)
