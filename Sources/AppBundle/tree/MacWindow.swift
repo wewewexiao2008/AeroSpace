@@ -4,6 +4,11 @@ import Common
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: Point?
+    /// The window size known at the time it was parked in the corner.
+    /// Only valid while isHiddenInCorner. Reset on unhide and when the window reports a resize.
+    private var sizeWhenHiddenInCorner: CGSize?
+    /// Incremented on every resize notification, so that a size read before the resize isn't cached after it
+    private var sizeWhenHiddenInCornerEpoch: Int = 0
 
     @MainActor private init(
         _ id: OpaqueWindowId,
@@ -140,7 +145,8 @@ final class MacWindow: Window {
     func hideInCorner(_ corner: OptimalHideCorner) async throws {
         guard let nodeMonitorInfo else { return }
         // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
-        var windowSize: CGSize?
+        let sizeEpoch = sizeWhenHiddenInCornerEpoch
+        var windowSize: CGSize? = sizeWhenHiddenInCorner
         if !isHiddenInCorner {
             guard let windowRect = try await getAxRect(.cancellable) else { return }
             windowSize = windowRect.size
@@ -166,6 +172,8 @@ final class MacWindow: Window {
                     try await getAxSize(.cancellable)
                 }
                 guard let s = size else { fallthrough }
+                // Don't resurrect the cache if the window got unhidden or resized during the suspension points above
+                if isHiddenInCorner && sizeEpoch == sizeWhenHiddenInCornerEpoch { sizeWhenHiddenInCorner = s }
                 // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
                 // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: -1)
@@ -205,6 +213,13 @@ final class MacWindow: Window {
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        self.sizeWhenHiddenInCorner = nil
+    }
+
+    @MainActor
+    func forgetSizeWhenHiddenInCorner() {
+        sizeWhenHiddenInCorner = nil
+        sizeWhenHiddenInCornerEpoch += 1
     }
 
     override var isHiddenInCorner: Bool {
