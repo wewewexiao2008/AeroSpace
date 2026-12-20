@@ -1,0 +1,26 @@
+name: combined artifact
+
+on:
+  push:
+    branches: [ci/combined-artifact]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: brew install bash fish swiftly
+      - run: swiftly init --skip-install --assume-yes --verbose && swiftly install
+      - run: swiftly run swift --version
+      - run: ./build-release.sh --codesign-identity - --build-version combined
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AeroSpace-combined
+          path: .release/AeroSpace.app
+          if-no-files-found: error
