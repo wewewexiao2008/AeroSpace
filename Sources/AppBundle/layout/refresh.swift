@@ -36,9 +36,14 @@ func runHeavyCompleteRefreshSession(
         try await $refreshSessionEvent.withValue(event) {
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
+            let preLayout = shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces
+            // Taking native focus can itself reveal the workspace.
+            let wasVisible = preLayout && nativeFocused?.nodeWorkspace?.isVisible == true
             updateFocusCache(nativeFocused)
 
-            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces { try await layoutWorkspaces() }
+            if preLayout, isLeftMouseButtonDown || !canSkipActivationPreLayout(event, nativeFocused, wasVisible: wasVisible) {
+                try await layoutWorkspaces()
+            }
 
             await refreshModel_nonCancellable()
             try await refresh()
@@ -55,6 +60,37 @@ func runHeavyCompleteRefreshSession(
         case .failure(let err as CancellationError): check(assumeCancellable, "Non cancellable refresh session was canceled: \(err) (\(type(of: err)))")
         case .failure(let err): die("Illegal error: \(err)")
     }
+}
+
+@MainActor
+func canSkipActivationPreLayout(_ event: RefreshSessionEvent, _ window: Window?, wasVisible: Bool) -> Bool {
+    guard case .globalObserver(NSWorkspace.didActivateApplicationNotification.rawValue) = event,
+          wasVisible, currentlyManipulatedWithMouseWindowId == nil,
+          let window, globalFocus.windowOrNil === window,
+          let root = window.parent as? TilingContainer, root.layout == .tiles,
+          let workspace = root.parent as? Workspace, workspace.isVisible,
+          !workspace.children.contains(where: { $0 !== root && !$0.children.isEmpty }),
+          let frame = root.lastAppliedLayoutPhysicalRect, let bounds = root.lastAppliedLayoutVirtualRect
+    else { return false }
+
+    let monitor = workspace.workspaceMonitorInfo
+    if let forced = workspace.forceAssignedMonitorInfo, forced.rect.topLeftCorner != monitor.rect.topLeftCorner { return false }
+    let visible = monitor.visibleRectPaddedByOuterGaps
+    guard bounds.topLeftCorner == visible.topLeftCorner, bounds.size == visible.size else { return false }
+
+    // Only flat tiles whose last layout still fits the tree. Focus has already changed the MRU,
+    // so checking just the most recent window would miss a fullscreen tile covering the target.
+    var point = frame.topLeftCorner
+    for child in root.children {
+        guard let tile = child as? Window, tile.lifeStatus == .alive, !tile.isFullscreen, !tile.isHiddenInCorner,
+              let rect = tile.lastAppliedLayoutPhysicalRect, rect.width > 0, rect.height > 0,
+              let slot = tile.lastAppliedLayoutVirtualRect, slot.topLeftCorner == point, slot.contains(rect.center),
+              slot.getDimension(root.orientation.opposite) == bounds.getDimension(root.orientation.opposite),
+              slot.getDimension(root.orientation) == tile.getWeight(root.orientation)
+        else { return false }
+        point = point.addingOffset(root.orientation, slot.getDimension(root.orientation))
+    }
+    return point.getProjection(root.orientation) == frame.bottomRightCorner.getProjection(root.orientation)
 }
 
 @MainActor
