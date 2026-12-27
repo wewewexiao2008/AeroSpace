@@ -156,7 +156,7 @@ enum OptimalHideCorner {
 private func layoutWorkspaces() async throws {
     if !TrayMenuModel.shared.isEnabled {
         for workspace in Workspace.all {
-            workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
+            workspace.allLeafWindowsRecursive.forEach { $0.unhideFromCorner() }
             try await workspace.layoutWorkspace() // Unhide tiling windows from corner
         }
         return
@@ -190,7 +190,7 @@ private func layoutWorkspaces() async throws {
     // to reduce flicker, first unhide visible workspaces, then hide invisible ones
     for monitor in monitors {
         let workspace = monitor.visibleWorkspace
-        workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
+        workspace.allLeafWindowsRecursive.forEach { $0.unhideFromCorner() }
         try await workspace.layoutWorkspace()
     }
     for workspace in Workspace.all where !workspace.isVisible {
@@ -199,9 +199,37 @@ private func layoutWorkspaces() async throws {
         // todo: drop this hotfix after we linearize all sessions
         guard let monitorInfo = workspace.nodeMonitorInfo else { continue }
 
-        let corner = monitorToOptimalHideCorner[monitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
-        for window in workspace.allLeafWindowsRecursive {
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
+        let monitorOrigin = monitorInfo.rect.topLeftCorner
+        guard let corner = monitorToOptimalHideCorner[monitorOrigin] else { continue }
+        try await workspace.hideWindowsInCorner(corner, monitorOrigin: monitorOrigin)
+    }
+}
+
+extension Workspace {
+    @MainActor
+    func hideWindowsInCorner(_ corner: OptimalHideCorner, monitorOrigin: Point) async throws {
+        let windows = allLeafWindowsRecursive
+        guard let first = windows.first else { return }
+
+        @MainActor func hide(_ windows: [Window]) async throws {
+            for window in windows {
+                try await window.hideInCorner(corner, workspace: self, monitorOrigin: monitorOrigin)
+            }
+        }
+
+        // AX reads can overlap across apps, but each app has just one AX run loop.
+        // Already parked windows on the right only enqueue a frame write.
+        let writesOnly = corner == .bottomRightCorner && windows.allSatisfy(\.isHiddenInCorner)
+        if writesOnly || windows.dropFirst().allSatisfy({ $0.app.pid == first.app.pid }) {
+            try await hide(windows)
+            return
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for appWindows in windows.grouped(by: { $0.app.pid }).values {
+                try checkCancellation(.cancellable)
+                group.addTask { @Sendable @MainActor in try await hide(appWindows) }
+            }
+            try await group.waitForAll()
         }
     }
 }

@@ -8,10 +8,10 @@ final class TestApp: AbstractApp {
     let execPath: String? = nil
     let bundlePath: String? = nil
     @MainActor
-    static let shared = TestApp()
+    static let shared = TestApp(pid: 0)
 
-    private init() {
-        self.pid = 0
+    init(pid: Int32) {
+        self.pid = pid
         self.rawAppBundleId = "bobko.AeroSpace.test-app"
         self.name = rawAppBundleId
     }
