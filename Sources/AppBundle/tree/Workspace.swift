@@ -53,8 +53,22 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
     }
 
     @MainActor static func forceAssignWorkspaces() {
-        for ws in workspaceNameToWorkspace.values {
-            check(ws.forceAssignedMonitorInfo?.bindWorkspace(ws) != false)
+        if config.workspaceToMonitorForceAssignment.isEmpty { return }
+        let assignments = workspaceNameToWorkspace.values.compactMap { ws in
+            ws.forceAssignedMonitorInfo.map { (workspace: ws, monitor: $0) }
+        }
+        // Each bind appends the workspace and promotes it in MRU. Compare the result of the entire pass:
+        // multiple workspaces on the same monitor can't all be last individually.
+        let byMonitor = assignments.grouped { $0.monitor.rect.topLeftCorner }
+        let isCurrent = byMonitor.allSatisfy { point, group in
+            guard let container = group.first?.workspace.parent as? WorkspacesContainer,
+                  container.nodeMonitorInfo?.rect.topLeftCorner == point else { return false }
+            return container.children.suffix(group.count).elementsEqual(group, by: { $0 === $1.workspace }) &&
+                container._mruChildren.starts(with: group.reversed(), by: { $0 === $1.workspace })
+        }
+        if isCurrent { return }
+        for (ws, monitor) in assignments {
+            check(monitor.bindWorkspace(ws))
         }
     }
 
